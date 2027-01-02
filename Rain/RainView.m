@@ -1,5 +1,7 @@
 #import "RainView.h"
 #import <MetalKit/MetalKit.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import "Rain-Swift.h"
 
 @interface RainView ()
@@ -15,10 +17,29 @@
     if (self) {
         self.wantsLayer = YES;
         self.layer.backgroundColor = [[NSColor blackColor] CGColor];
-        [self setAnimationTimeInterval:1.0 / 60.0];
+        [self setAnimationTimeInterval:1.0 / 30.0];
         [self setupMetal];
     }
     return self;
+}
+
+- (BOOL)isOnBatteryPower
+{
+    CFTypeRef blob = IOPSCopyPowerSourcesInfo();
+    if (!blob) return NO;
+    
+    CFStringRef source = IOPSGetProvidingPowerSourceType(blob);
+    BOOL onBattery = (source != NULL && CFEqual(source, CFSTR(kIOPSBatteryPowerValue)));
+    CFRelease(blob);
+    return onBattery;
+}
+
+- (NSInteger)targetFPS
+{
+    if (self.isPreview) {
+        return 30;
+    }
+    return [self isOnBatteryPower] ? 30 : 60;
 }
 
 - (void)setupMetal
@@ -34,81 +55,90 @@
     
     NSRect initialFrame = (self.bounds.size.width > 0 && self.bounds.size.height > 0)
         ? self.bounds
-        : NSMakeRect(0, 0, 1280, 800);
+        : NSMakeRect(0, 0, 320, 200);
     
     self.metalView = [[MTKView alloc] initWithFrame:initialFrame device:device];
-    self.metalView.wantsLayer = YES;
-    self.metalView.layer.backgroundColor = [[NSColor blackColor] CGColor];
     self.metalView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    self.metalView.autoResizeDrawable = YES;
+    self.metalView.autoResizeDrawable = NO;
     self.metalView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     self.metalView.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-    
+    self.metalView.preferredFramesPerSecond = [self targetFPS];
     self.metalView.enableSetNeedsDisplay = NO;
     self.metalView.paused = YES;
     
     NSBundle *saverBundle = [NSBundle bundleForClass:[self class]];
-    self.renderer = [[RainRenderer alloc] initWithMetalKitView:self.metalView bundle:saverBundle];
+    self.renderer = [[RainRenderer alloc] initWithMetalKitView:self.metalView
+                                                        bundle:saverBundle
+                                                     isPreview:self.isPreview];
     
     if (self.renderer) {
         self.metalView.delegate = self.renderer;
         [self addSubview:self.metalView];
+        [self updateDrawableSize];
     }
 }
 
-- (void)syncMetalFrameAndDraw
+- (void)updateDrawableSize
 {
-    if (!self.metalView) {
-        [self setupMetal];
+    if (!self.metalView) return;
+    
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 0 || h <= 0) return;
+    
+    if (!NSEqualRects(self.metalView.frame, self.bounds)) {
+        self.metalView.frame = self.bounds;
     }
     
-    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
-        if (!NSEqualRects(self.metalView.frame, self.bounds)) {
-            self.metalView.frame = self.bounds;
-        }
-        
-        CGFloat scale = self.window.backingScaleFactor ?: 2.0;
-        CGSize targetDrawableSize = CGSizeMake(self.bounds.size.width * scale, self.bounds.size.height * scale);
-        if (!CGSizeEqualToSize(self.metalView.drawableSize, targetDrawableSize)) {
-            self.metalView.drawableSize = targetDrawableSize;
-        }
-        
-        if (self.window) {
-            [self.metalView draw];
-        }
+    // U preview prozoru koristimo 1x skalu radi uštede memorije i baterije
+    CGFloat scale = self.isPreview ? 1.0 : (self.window.backingScaleFactor ?: 2.0);
+    CGSize targetSize = CGSizeMake(floor(w * scale), floor(h * scale));
+    
+    if (targetSize.width > 0 && targetSize.height > 0 &&
+        !CGSizeEqualToSize(self.metalView.drawableSize, targetSize)) {
+        self.metalView.drawableSize = targetSize;
     }
 }
 
 - (void)layout
 {
     [super layout];
-    [self syncMetalFrameAndDraw];
-}
-
-- (void)setFrameSize:(NSSize)newSize
-{
-    [super setFrameSize:newSize];
-    [self syncMetalFrameAndDraw];
+    [self updateDrawableSize];
 }
 
 - (void)viewDidMoveToWindow
 {
     [super viewDidMoveToWindow];
-    if (self.window) {
-        [self syncMetalFrameAndDraw];
+    [self updateDrawableSize];
+    if (self.window && self.isAnimating) {
+        self.metalView.paused = NO;
     }
 }
 
 - (void)startAnimation
 {
     [super startAnimation];
+    if (!self.metalView) {
+        [self setupMetal];
+    }
+    self.metalView.preferredFramesPerSecond = [self targetFPS];
+    [self updateDrawableSize];
     [self.renderer reloadSettings];
-    [self syncMetalFrameAndDraw];
+    self.metalView.paused = NO;
+}
+
+- (void)stopAnimation
+{
+    self.metalView.paused = YES;
+    [super stopAnimation];
 }
 
 - (void)animateOneFrame
 {
-    [self syncMetalFrameAndDraw];
+    // Provjeri da drawableSize nije ostao na 0 ako je prozor naknadno dobio dimenzije
+    if (self.metalView.drawableSize.width <= 0 || self.metalView.drawableSize.height <= 0) {
+        [self updateDrawableSize];
+    }
 }
 
 - (BOOL)hasConfigureSheet

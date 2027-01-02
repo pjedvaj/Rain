@@ -8,12 +8,12 @@ struct VertexOut {
 
 struct Uniforms {
     float time;
-    float padding1;
+    float monitorSeed;
     float2 resolution;
     float density;
     float speed;
     float blur;
-    float padding2;
+    float imageAspect;
 };
 
 vertex VertexOut vertex_main(uint vertexID [[vertex_id]]) {
@@ -49,7 +49,7 @@ float GetPathX(float y, float n) {
 }
 
 float3 RainLayer(float2 uv, float t, float screenAspect, float columns, float seed, float densityThreshold) {
-    float numCols = columns * screenAspect;
+    float numCols = max(1.0, columns * screenAspect);
     float colIndex = floor(uv.x * numCols);
     float gvX = fract(uv.x * numCols) - 0.5;
     
@@ -114,6 +114,16 @@ float2 StaticDrops(float2 uv, float t, float screenAspect) {
     return d * mask * 0.035;
 }
 
+float2 AspectFillUV(float2 uv, float screenAspect, float imageAspect) {
+    float2 scale = float2(1.0);
+    if (screenAspect > imageAspect) {
+        scale.y = imageAspect / screenAspect;
+    } else {
+        scale.x = screenAspect / imageAspect;
+    }
+    return (uv - 0.5) * scale + 0.5;
+}
+
 fragment float4 fragment_main(VertexOut in [[stage_in]],
                               texture2d<float> cityTexture [[texture(0)]],
                               constant Uniforms &uniforms [[buffer(0)]]) {
@@ -122,17 +132,20 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
     float2 uv = in.uv;
     float t = uniforms.time * uniforms.speed;
     float screenAspect = uniforms.resolution.x / max(uniforms.resolution.y, 1.0);
+    float s = uniforms.monitorSeed;
     
     float threshold = mix(0.85, 0.15, uniforms.density);
     
-    float3 drops = RainLayer(uv, t, screenAspect, 7.0, 11.3, threshold);
-    drops += RainLayer(uv + float2(0.037, 0.0), t * 0.94, screenAspect, 8.5, 29.7, min(0.95, threshold + 0.07)) * 0.92;
-    drops += RainLayer(uv - float2(0.021, 0.0), t * 1.06, screenAspect, 6.0, 47.1, min(0.95, threshold + 0.13)) * 0.95;
+    float3 drops = RainLayer(uv, t, screenAspect, 7.0, 11.3 + s, threshold);
+    drops += RainLayer(uv + float2(0.037, 0.0), t * 0.94, screenAspect, 8.5, 29.7 + s, min(0.95, threshold + 0.07)) * 0.92;
+    drops += RainLayer(uv - float2(0.021, 0.0), t * 1.06, screenAspect, 6.0, 47.1 + s, min(0.95, threshold + 0.13)) * 0.95;
     
     float trailMask = clamp(drops.z, 0.0, 1.0);
     
     float2 staticOffs = StaticDrops(uv, t, screenAspect) * (1.0 - trailMask);
     float2 distortion = drops.xy + staticOffs;
+    
+    float2 baseImageUV = AspectFillUV(uv, screenAspect, max(uniforms.imageAspect, 0.01));
     
     float blurAmount = mix(uniforms.blur, 0.0, trailMask);
     float4 color = float4(0.0);
@@ -141,7 +154,8 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
     for (int i = 0; i < samples; i++) {
         float angle = float(i) * (6.283185 / float(samples));
         float2 offset = float2(cos(angle), sin(angle)) * blurAmount;
-        color += cityTexture.sample(textureSampler, uv - distortion * 2.5 + offset);
+        float2 sampleUV = clamp(baseImageUV - distortion * 2.5 + offset, 0.001, 0.999);
+        color += cityTexture.sample(textureSampler, sampleUV);
     }
     color /= float(samples);
     

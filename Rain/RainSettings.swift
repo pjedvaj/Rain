@@ -10,11 +10,24 @@ final class RainSettings: NSObject, @unchecked Sendable {
     var speed: Float = 1.00
     var blur: Float = 0.018
     var customImageName: String?
-    var customImageData: Data?
     
     private var defaults: ScreenSaverDefaults? {
         let bundleID = Bundle(for: RainSettings.self).bundleIdentifier ?? "com.pjedvaj.Rain"
         return ScreenSaverDefaults(forModuleWithName: bundleID)
+    }
+    
+    private var customImageFileURL: URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("com.pjedvaj.Rain", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("custom_bg.jpg")
+    }
+    
+    var customImageData: Data? {
+        guard customImageName != nil, let fileURL = customImageFileURL else { return nil }
+        return try? Data(contentsOf: fileURL)
     }
     
     private override init() {
@@ -36,7 +49,12 @@ final class RainSettings: NSObject, @unchecked Sendable {
             self.blur = defs.float(forKey: "blur")
         }
         self.customImageName = defs.string(forKey: "customImageName")
-        self.customImageData = defs.data(forKey: "customImageData")
+        
+        // Očisti stari veliki blob iz defaults ako je ostao od ranije
+        if defs.object(forKey: "customImageData") != nil {
+            defs.removeObject(forKey: "customImageData")
+            defs.synchronize()
+        }
     }
     
     func saveValues() {
@@ -45,19 +63,19 @@ final class RainSettings: NSObject, @unchecked Sendable {
         defs.set(speed, forKey: "speed")
         defs.set(blur, forKey: "blur")
         
-        if let name = customImageName, let data = customImageData {
+        if let name = customImageName {
             defs.set(name, forKey: "customImageName")
-            defs.set(data, forKey: "customImageData")
         } else {
             defs.removeObject(forKey: "customImageName")
-            defs.removeObject(forKey: "customImageData")
         }
+        defs.removeObject(forKey: "customImageData")
         defs.synchronize()
     }
     
     func setCustomImage(url: URL) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let originalCG = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let originalCG = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let destURL = customImageFileURL else {
             return
         }
         
@@ -89,9 +107,8 @@ final class RainSettings: NSObject, @unchecked Sendable {
         context.interpolationQuality = .high
         context.draw(originalCG, in: CGRect(x: 0, y: 0, width: width, height: height))
         
-        let mutableData = NSMutableData()
         guard let scaledCG = context.makeImage(),
-              let destination = CGImageDestinationCreateWithData(mutableData as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+              let destination = CGImageDestinationCreateWithURL(destURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
             return
         }
         
@@ -102,13 +119,14 @@ final class RainSettings: NSObject, @unchecked Sendable {
         guard CGImageDestinationFinalize(destination) else { return }
         
         self.customImageName = url.lastPathComponent
-        self.customImageData = mutableData as Data
         saveValues()
     }
     
     func clearCustomImage() {
         self.customImageName = nil
-        self.customImageData = nil
+        if let fileURL = customImageFileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
         saveValues()
     }
     
@@ -116,9 +134,7 @@ final class RainSettings: NSObject, @unchecked Sendable {
         density = 0.50
         speed = 1.00
         blur = 0.018
-        self.customImageName = nil
-        self.customImageData = nil
-        saveValues()
+        clearCustomImage()
     }
 }
 
