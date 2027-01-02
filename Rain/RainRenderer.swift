@@ -1,4 +1,3 @@
-
 import MetalKit
 import ImageIO
 
@@ -17,17 +16,21 @@ class RainRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
-    private var cityTexture: MTLTexture?
+    private var cityTexture: MTLTexture
     private var startTime: CFAbsoluteTime
     private let bundle: Bundle
 
     @objc init?(metalKitView: MTKView, bundle: Bundle) {
         guard let device = metalKitView.device,
-              let commandQueue = device.makeCommandQueue() else { return nil }
+              let commandQueue = device.makeCommandQueue(),
+              let fallback = RainRenderer.makeFallbackTexture(device: device) else {
+            return nil
+        }
         
         self.device = device
         self.commandQueue = commandQueue
         self.bundle = bundle
+        self.cityTexture = fallback
         self.startTime = CFAbsoluteTimeGetCurrent()
         
         guard let library = try? device.makeDefaultLibrary(bundle: bundle),
@@ -54,6 +57,20 @@ class RainRenderer: NSObject, MTKViewDelegate {
     @objc func reloadSettings() {
         RainSettings.shared.reloadFromDisk()
         loadTexture()
+    }
+    
+    private static func makeFallbackTexture(device: MTLDevice) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead]
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        var pixel: [UInt8] = [45, 30, 20, 255]
+        texture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &pixel, bytesPerRow: 4)
+        return texture
     }
 
     private func makeTexture(from data: Data) -> MTLTexture? {
@@ -96,16 +113,14 @@ class RainRenderer: NSObject, MTKViewDelegate {
     }
 
     private func loadTexture() {
-        // 1. Korisnička slika ako je odabrana i postoji na disku
-        if RainSettings.shared.customImageName != nil,
-           FileManager.default.fileExists(atPath: RainSettings.customImageURL.path),
-           let customData = try? Data(contentsOf: RainSettings.customImageURL),
+        // 1. Korisnička slika spremljena u ScreenSaverDefaults
+        if let customData = RainSettings.shared.customImageData,
            let texture = makeTexture(from: customData) {
             self.cityTexture = texture
             return
         }
         
-        // 2. Zadana slika iz resursa screen savera (panorama Tokija)
+        // 2. Zadana slika iz resursa screen savera
         let extensions = ["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"]
         for ext in extensions {
             if let url = bundle.url(forResource: "city_bg", withExtension: ext),
@@ -123,16 +138,6 @@ class RainRenderer: NSObject, MTKViewDelegate {
                let texture = makeTexture(from: defaultData) {
                 self.cityTexture = texture
                 return
-            }
-        }
-        
-        // 3. Rezervna tamnoplava tekstura samo ako već nemamo nijednu učitanu teksturu
-        if self.cityTexture == nil {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
-            if let fallbackTexture = device.makeTexture(descriptor: descriptor) {
-                var pixel: [UInt8] = [45, 30, 20, 255]
-                fallbackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &pixel, bytesPerRow: 4)
-                self.cityTexture = fallbackTexture
             }
         }
     }
@@ -160,10 +165,7 @@ class RainRenderer: NSObject, MTKViewDelegate {
         
         renderEncoder.setRenderPipelineState(pipelineState)
         renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
-        
-        if let texture = cityTexture {
-            renderEncoder.setFragmentTexture(texture, index: 0)
-        }
+        renderEncoder.setFragmentTexture(cityTexture, index: 0)
         
         renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         renderEncoder.endEncoding()
@@ -172,3 +174,4 @@ class RainRenderer: NSObject, MTKViewDelegate {
         commandBuffer.commit()
     }
 }
+

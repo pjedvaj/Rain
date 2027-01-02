@@ -14,6 +14,7 @@
     self = [super initWithFrame:frame isPreview:isPreview];
     if (self) {
         self.wantsLayer = YES;
+        self.layer.backgroundColor = [[NSColor blackColor] CGColor];
         [self setAnimationTimeInterval:1.0 / 60.0];
         [self setupMetal];
     }
@@ -22,27 +23,29 @@
 
 - (void)setupMetal
 {
+    if (self.metalView) {
+        return;
+    }
+    
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) {
         return;
     }
     
-    // Početni okvir nikad ne smije biti 0x0 pri automatskom pokretanju nakon 1 minute
     NSRect initialFrame = (self.bounds.size.width > 0 && self.bounds.size.height > 0)
         ? self.bounds
-        : NSMakeRect(0, 0, 800, 600);
+        : NSMakeRect(0, 0, 1280, 800);
     
     self.metalView = [[MTKView alloc] initWithFrame:initialFrame device:device];
     self.metalView.wantsLayer = YES;
+    self.metalView.layer.backgroundColor = [[NSColor blackColor] CGColor];
     self.metalView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.metalView.autoResizeDrawable = YES;
     self.metalView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     self.metalView.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-    self.metalView.preferredFramesPerSecond = 60;
     
-    // Prirodni Metal render loop (CVDisplayLink)
     self.metalView.enableSetNeedsDisplay = NO;
-    self.metalView.paused = NO;
+    self.metalView.paused = YES;
     
     NSBundle *saverBundle = [NSBundle bundleForClass:[self class]];
     self.renderer = [[RainRenderer alloc] initWithMetalKitView:self.metalView bundle:saverBundle];
@@ -53,64 +56,59 @@
     }
 }
 
+- (void)syncMetalFrameAndDraw
+{
+    if (!self.metalView) {
+        [self setupMetal];
+    }
+    
+    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
+        if (!NSEqualRects(self.metalView.frame, self.bounds)) {
+            self.metalView.frame = self.bounds;
+        }
+        
+        CGFloat scale = self.window.backingScaleFactor ?: 2.0;
+        CGSize targetDrawableSize = CGSizeMake(self.bounds.size.width * scale, self.bounds.size.height * scale);
+        if (!CGSizeEqualToSize(self.metalView.drawableSize, targetDrawableSize)) {
+            self.metalView.drawableSize = targetDrawableSize;
+        }
+        
+        if (self.window) {
+            [self.metalView draw];
+        }
+    }
+}
+
 - (void)layout
 {
     [super layout];
-    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
-        self.metalView.frame = self.bounds;
-    }
+    [self syncMetalFrameAndDraw];
 }
 
 - (void)setFrameSize:(NSSize)newSize
 {
     [super setFrameSize:newSize];
-    if (newSize.width > 0 && newSize.height > 0) {
-        self.metalView.frame = self.bounds;
-    }
+    [self syncMetalFrameAndDraw];
 }
 
 - (void)viewDidMoveToWindow
 {
     [super viewDidMoveToWindow];
     if (self.window) {
-        if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
-            self.metalView.frame = self.bounds;
-        }
-        self.metalView.paused = NO;
-    } else {
-        self.metalView.paused = YES;
+        [self syncMetalFrameAndDraw];
     }
 }
 
 - (void)startAnimation
 {
     [super startAnimation];
-    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
-        self.metalView.frame = self.bounds;
-    }
     [self.renderer reloadSettings];
-    self.metalView.paused = NO;
-}
-
-- (void)stopAnimation
-{
-    self.metalView.paused = YES;
-    [super stopAnimation];
-}
-
-- (void)drawRect:(NSRect)rect
-{
-    [super drawRect:rect];
+    [self syncMetalFrameAndDraw];
 }
 
 - (void)animateOneFrame
 {
-    // Osigurava da okvir prati puni ekran ako ga macOS naknadno poveća
-    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
-        if (!NSEqualSizes(self.metalView.frame.size, self.bounds.size)) {
-            self.metalView.frame = self.bounds;
-        }
-    }
+    [self syncMetalFrameAndDraw];
 }
 
 - (BOOL)hasConfigureSheet

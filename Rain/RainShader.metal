@@ -37,42 +37,34 @@ float N21(float2 p) {
     return fract(p.x * p.y);
 }
 
-// Sporo, glatko klizanje s blagim zastajkivanjem
 float DropSlide(float t) {
     float f = fract(t);
     return f - 0.10 * sin(f * 6.283185);
 }
 
-// Vijugava putanja po cijeloj visini ekrana
 float GetPathX(float y, float n) {
     float phase = n * 6.283185;
     float wave = sin(y * 9.0 + phase) * 0.14 + sin(y * 21.0 + phase * 1.7) * 0.05;
     return (n - 0.5) * 0.65 + wave;
 }
 
-// Sloj kapi koje putuju od vrha do samog dna ekrana
 float3 RainLayer(float2 uv, float t, float screenAspect, float columns, float seed, float densityThreshold) {
-    // Dijelimo ekran na stupce po X, dok Y ostaje u rasponu 0.0 (vrh) -> 1.0 (dno)
     float numCols = columns * screenAspect;
     float colIndex = floor(uv.x * numCols);
     float gvX = fract(uv.x * numCols) - 0.5;
     
-    // Jedinstveni nasumični broj za svaki stupac
     float n = N21(float2(colIndex, seed));
     
-    // Provjera je li ovaj stupac aktivan (da nemamo kap u svakom stupcu)
     float activeCol = step(densityThreshold, fract(n * 31.7));
     if (activeCol < 0.5) {
         return float3(0.0);
     }
     
-    // Sporo putovanje od iznad vrha (-0.15) do ispod samog dna ekrana (1.15)
     float speed = 0.032 + fract(n * 19.3) * 0.022;
     float cycle = t * speed + n * 17.3;
     float slide = DropSlide(cycle);
     float yPos = mix(-0.15, 1.15, slide);
     
-    // Svaki novi prolaz (kad kap izađe dolje i krene nova gore) dobiva novu putanju
     float tripId = floor(cycle);
     float tripSeed = N21(float2(colIndex, seed + tripId * 7.13));
     
@@ -81,7 +73,6 @@ float3 RainLayer(float2 uv, float t, float screenAspect, float columns, float se
     float x = GetPathX(uv.y, tripSeed);
     float dropCenterX = GetPathX(yPos, tripSeed);
     
-    // Izračun oblika kapljice u ispravnim proporcijama piksela
     float dx = (gvX - dropCenterX) / numCols * screenAspect;
     float dy = uv.y - yPos;
     
@@ -91,14 +82,11 @@ float3 RainLayer(float2 uv, float t, float screenAspect, float columns, float se
     float dropRadius = 0.017 * sizeScale;
     float drop = smoothstep(dropRadius, dropRadius * 0.45, length(dropShape));
     
-    // Trag prati putanju kapi od vrha ekrana pa sve do trenutne pozicije kapi
     float distFromPath = abs(gvX - x) / numCols * screenAspect;
     float aboveDrop = smoothstep(yPos + 0.002, yPos - 0.015, uv.y);
-    // Trag polako blijedi tek daleko iza kapi (visoko iznad nje)
     float fadeTail = smoothstep(yPos - 0.65, yPos - 0.05, uv.y);
     float fogTrail = aboveDrop * fadeTail * smoothstep(dropRadius * 0.85, dropRadius * 0.45, distFromPath);
     
-    // Sitne zaostale kapljice u tragu iza glavne kapi
     float microTrailY = (fract(uv.y * 32.0 + tripSeed * 5.0) - 0.5) / 32.0;
     float2 microPos = float2((gvX - x) / numCols * screenAspect, microTrailY);
     float trailBeads = smoothstep(0.005 * sizeScale, 0.002 * sizeScale, length(microPos)) * fogTrail;
@@ -107,7 +95,6 @@ float3 RainLayer(float2 uv, float t, float screenAspect, float columns, float se
     return float3(offs, fogTrail);
 }
 
-// Sloj sitne statične rosulje po staklu
 float2 StaticDrops(float2 uv, float t, float screenAspect) {
     float2 aspect = float2(screenAspect, 1.0);
     float2 st = uv * aspect * 24.0;
@@ -136,7 +123,6 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
     float t = uniforms.time * uniforms.speed;
     float screenAspect = uniforms.resolution.x / max(uniforms.resolution.y, 1.0);
     
-    // Pretvaranje gustoće (0.1 - 1.0) u prag aktivnih stupaca (0.85 - 0.15)
     float threshold = mix(0.85, 0.15, uniforms.density);
     
     float3 drops = RainLayer(uv, t, screenAspect, 7.0, 11.3, threshold);
@@ -164,3 +150,4 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
     
     return color;
 }
+
